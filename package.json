@@ -1,6 +1,6 @@
 {
   "name": "@lamefox/dsh-chat",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Standalone chat-demo style chat window for DSH: server-side web search, link reading, safety check and titles, SQLite transcripts with FTS5, and workspaces that group conversations.",
   "type": "module",
   "main": "lib/index.js",
@@ -27,8 +27,7 @@
       "platform": "web",
       "inject": [
         "@deepseek-ai/dsh-client-locale",
-        "@deepseek-ai/dsh-client-ui-sidebar",
-        "@deepseek-ai/dsh-client-ui-sidebar-right"
+        "@deepseek-ai/dsh-client-ui-sidebar"
       ]
     }
   },

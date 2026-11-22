@@ -170,19 +170,21 @@ Key 的解析顺序：`apiKey` 配置 → 环境变量 `apiKeyEnv` → `ctx.cred
 - 输入区 24px 圆角卡片 + 两个 pill（深度思考默认关、智能搜索默认开）+ 圆形发送/停止
 - 右下角悬浮「回到底部」按钮、顶部免责声明、浅色/深色主题、≤860px 侧栏转浮层
 
-## 内嵌到 DSH 界面（0.6.0）
+## 在 DSH 界面里整页打开（0.6.0 起）
 
-插件带一个浏览器端入口（`lib/client.js`，无构建、无 npm 依赖），把对话嵌进 DSH 自己的界面：
+插件带一个浏览器端入口（`lib/client.js`，无构建、无 npm 依赖）：
 
 - 左侧栏页脚多一个「对话」按钮（`sidebar.footer.action`，list 槽）；
-- 点它会在右侧栏开一个 `dsh-chat` 标签页（`sidebarRightTabs` + `sidebar.right.pane.tab`），
-  面板内容是一个 iframe，指向 `{origin}/chat?embed=1`；
-- `?embed=1` 时页面隐藏自己的顶栏、把 260px 侧栏改成抽屉，正文铺满面板宽度。
+- 点它会在**整页**打开 `/chat`（`position: fixed; inset: 0` 的全屏浮层），
+  顶部一条 36px 的细栏，右上角「返回 DSH」，Esc 同样关闭；
+- 不做分屏、不占右侧栏；浮层里的 iframe 只创建一次，关闭只是 `display: none`，
+  所以来回切换不会中断正在进行的对话；
+- 浮层底色/字色取自当前界面（`getComputedStyle`），浅色/深色主题自动跟随。
 
-对话逻辑、SSE、SQLite 全在 iframe 里那份页面中，**与独立 `/chat` 页面是同一份代码**，
+对话逻辑、SSE、SQLite 全在浮层里那份页面中，**与独立 `/chat` 页面是同一份代码**，
 所以两边数据天然一致（都走服务端 `chat.db`）。
 
-实现上有两处必须照宿主规矩来，否则整页会停在启动失败卡片：
+实现上有三处必须照宿主规矩来：
 
 1. `apply` 里任何注册抛错都会被宿主记成 `1 entry did not activate`，界面直接白屏。
    因此每一步都包在 `step(name, run)` 里，失败只打印一条 console 错误，不影响宿主。
@@ -190,9 +192,11 @@ Key 的解析顺序：`apiKey` 配置 → 环境变量 `apiKeyEnv` → `ctx.cred
    而它和本插件可能落在不同的启动批次；注册太早会抛
    `slot "sidebar.footer.action" is not declared`。这里按 60/200/600/1500/3000ms 退避重试，
    最多约 5 秒；仍不出现就安静跳过（独立页面不受影响）。
+3. 浮层用原生 DOM 而不是 React：宿主只给插件 `react`，没有 `react-dom`（因此没有
+   `createPortal`），直接挂一个 fixed 容器既不需要额外槽位，也不会被 React 重渲染拆掉。
 
-想关掉内嵌：删掉 `package.json` 里的 `dsh.client` 字段（或 `exports["./client"]`）后重启 web，
-`/chat` 仍然可以单独打开。
+想关掉这个入口：删掉 `package.json` 里的 `dsh.client` 字段（或 `exports["./client"]`）后重启 web，
+`/chat` 仍然可以单独打开。客户端里的 `PAGE_PATH` 与插件 `path` 配置需保持一致（默认 `/chat`）。
 
 ## 持久化（0.3.0，SQLite）
 
