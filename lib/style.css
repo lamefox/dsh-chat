@@ -1138,3 +1138,29 @@ button.ghost:hover {
     grid-template-columns: 1fr;
   }
 }
+
+/* ── 内嵌模式（?embed=1）──────────────────────────────────────────────────────
+   DSH 主内容区如果直接铺整页，会出现「宿主侧栏 + 本页侧栏」两栏并排。
+   这里把对话历史改成抽屉：默认收起（app.js 启动时置 hidden），点左上角按钮浮出，
+   正文列宽保持 --column（800px），不做拉宽。 */
+html.embed #sidebar {
+  position: fixed;
+  inset: 0 auto 0 0;
+  z-index: 40;
+  width: 280px;
+  max-width: 86vw;
+  box-shadow: 0 10px 40px rgb(0 0 0 / 22%);
+}
+
+html.embed #topbar {
+  min-height: 44px;
+  padding: 6px 12px;
+}
+
+html.embed .messages {
+  padding: 8px 12px 8px;
+}
+
+html.embed .scroll-down {
+  right: 12px;
+}

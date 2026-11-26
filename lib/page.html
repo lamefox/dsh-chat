@@ -5,6 +5,18 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="dsh-chat-token" content="__DSH_CHAT_TOKEN__" />
     <title>dsh-chat</title>
+    <script>
+      // 内嵌模式：DSH 主内容区里的 iframe 带 ?embed=1 打开本页——宿主已经有一层侧栏，
+      // 这里把对话历史收成抽屉（默认收起），避免并排出现两栏。
+      // 写在样式表之前，避免先画出侧栏再隐藏的闪动。
+      try {
+        if (new URLSearchParams(location.search).get('embed') === '1') {
+          document.documentElement.classList.add('embed');
+        }
+      } catch (error) {
+        /* 老浏览器忽略即可 */
+      }
+    </script>
     <link rel="stylesheet" href="__DSH_CHAT_PATH__/style.css" />
   </head>
   <body>

@@ -92,7 +92,7 @@ test('主内容区那个组件渲染的是铺满的 iframe，指向 /chat', () =
   assert.equal(rendered.type, 'div');
   const frame = rendered.children[0];
   assert.equal(frame.type, 'iframe');
-  assert.equal(frame.props.src, 'http://127.0.0.1:3099/chat');
+  assert.equal(frame.props.src, 'http://127.0.0.1:3099/chat?embed=1', '面板里用内嵌模式，避免出现第二栏历史');
   assert.equal(frame.props.className, 'dsh-chat-page-frame');
   assert.equal(frame.props.style.height, '100%', '要撑满主内容区，而不是固定高度');
   assert.match(frame.props.allow, /clipboard/);
