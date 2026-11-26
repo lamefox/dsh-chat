@@ -7,68 +7,31 @@ import { fileURLToPath } from 'node:url';
 const SOURCE_PATH = fileURLToPath(new URL('../lib/client.js', import.meta.url));
 const SOURCE = readFileSync(SOURCE_PATH, 'utf8');
 
-/** 够用的 DOM 桩：只为验「点了之后挂出整页浮层」这条路径。 */
-function fakeDom() {
-  const created = [];
-  const listeners = {};
-
-  const make = (tag) => {
-    const node = {
-      tag,
-      style: {},
-      children: [],
-      attributes: {},
-      listeners: {},
-      textContent: '',
-      classList: { added: [], add(c) { this.added.push(c); }, remove() {} },
-      setAttribute(key, value) { this.attributes[key] = value; },
-      addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); },
-      appendChild(child) { this.children.push(child); return child; },
-      focus() { this.focused = true; },
-      click() { (this.listeners.click || []).forEach((fn) => fn({})); },
-    };
-    created.push(node);
-    return node;
-  };
-
-  const body = make('body');
-  const document = {
-    body,
-    documentElement: { classList: { added: [], add(c) { this.added.push(c); }, remove() {} } },
-    createElement: make,
-    addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
-    removeEventListener() {},
-  };
-
-  return { document, created, listeners };
-}
-
-/** 在沙箱里执行客户端 bundle，拿到 exports（不启动 React，只验注册行为）。 */
+/** 在沙箱里执行客户端 bundle，拿到 exports（不启动 React，只验注册与渲染形状）。 */
 function loadExports() {
   const React = { createElement: (type, props, ...children) => ({ type, props, children }) };
   const require = (name) => {
     if (name === 'react') return React;
     throw new Error(`unexpected require: ${name}`);
   };
-  const dom = fakeDom();
   let captured = null;
   const sandbox = {
     window: { __ModuleLoader__: { load: (entry) => (captured = entry) } },
-    document: dom.document,
+    document: { body: {}, documentElement: { classList: { add() {}, remove() {} } } },
     location: { origin: 'http://127.0.0.1:3099' },
-    getComputedStyle: () => ({ backgroundColor: 'rgb(27, 27, 28)', color: 'rgb(249, 250, 251)' }),
+    getComputedStyle: () => ({ backgroundColor: '', color: '' }),
     console: { log() {}, warn() {}, error() {} },
     setTimeout,
     clearTimeout,
   };
   runInContext(SOURCE, createContext(sandbox));
   assert.ok(captured, '客户端 bundle 必须调用 __ModuleLoader__.load');
-  return { entry: captured, exports: captured.factory(require), dom };
+  return { entry: captured, exports: captured.factory(require) };
 }
 
 /** 记录每次调用、可配置抛错的假 ctx。 */
 function fakeCtx(options = {}) {
-  const calls = { register: [], effect: 0 };
+  const calls = { register: [], effect: 0, inject: [] };
   const ctx = {
     effect(fn) {
       calls.effect += 1;
@@ -78,12 +41,18 @@ function fakeCtx(options = {}) {
     locale: { register: () => () => {}, bind: () => (key) => key },
     slots: {
       inject(name, fn) {
+        calls.inject.push(name);
         return fn();
       },
       register(config, component) {
-        calls.register.push({ name: config.name, id: config.id, component });
-        if (options.registerThrows && config.name === 'sidebar.footer.action') {
-          throw new Error(options.registerThrows);
+        calls.register.push({ name: config.name, id: config.id, key: config.key, config, component });
+        if (options.registerThrows && config.name === options.registerThrows) {
+          throw new Error(
+            `slot "${config.name}" is not declared (a parent entry's children table must declare it)`,
+          );
+        }
+        if (options.registerBoom && config.name === options.registerBoom) {
+          throw new Error('boom');
         }
         return () => {};
       },
@@ -99,78 +68,71 @@ test('bundle 声明了宿主需要的入口形状', () => {
   assert.deepEqual(JSON.parse(JSON.stringify(exports.inject)), ['slots', 'locale']);
 });
 
-test('只注册一个入口：左侧栏页脚，不再占用右侧分屏', () => {
+test('注册「左侧栏一行 + 主内容区一页」，两者的 id 一致', () => {
   const { exports } = loadExports();
   const { ctx, calls } = fakeCtx();
   exports.apply(ctx);
-  const names = calls.register.map((call) => call.name);
-  assert.deepEqual(names, ['sidebar.footer.action']);
+
+  const row = calls.register.find((call) => call.name === 'sidebar.panellist');
+  const main = calls.register.find((call) => call.name === 'main');
+  assert.ok(row, '必须注册左侧栏上部那一行');
+  assert.ok(main, '必须注册主内容区的占据者');
+  assert.equal(row.id, 'dsh-chat');
+  assert.equal(main.key, row.id, '侧栏行的 id 必须等于 main 槽的 key，宿主靠它配对');
+  assert.equal(calls.register.length, 2, '只注册这两处，不再占用页脚与右侧栏');
+});
+
+test('主内容区那个组件渲染的是铺满的 iframe，指向 /chat', () => {
+  const { exports } = loadExports();
+  const { ctx, calls } = fakeCtx();
+  exports.apply(ctx);
+
+  const main = calls.register.find((call) => call.name === 'main');
+  const rendered = main.component();
+  assert.equal(rendered.type, 'div');
+  const frame = rendered.children[0];
+  assert.equal(frame.type, 'iframe');
+  assert.equal(frame.props.src, 'http://127.0.0.1:3099/chat');
+  assert.equal(frame.props.className, 'dsh-chat-page-frame');
+  assert.equal(frame.props.style.height, '100%', '要撑满主内容区，而不是固定高度');
+  assert.match(frame.props.allow, /clipboard/);
+});
+
+test('侧栏那一行只画图标，尺寸跟随宿主给的 size', () => {
+  const { exports } = loadExports();
+  const { ctx, calls } = fakeCtx();
+  exports.apply(ctx);
+
+  const row = calls.register.find((call) => call.name === 'sidebar.panellist');
+  const icon = row.component({ size: 16, active: false });
+  assert.equal(icon.type, 'svg');
+  assert.equal(icon.props.width, 16);
+  assert.equal(icon.props.height, 16);
+  assert.equal(icon.props['aria-hidden'], 'true');
+  assert.equal(typeof row.config.label, 'function', '宿主用 label() 解析行标题');
 });
 
 test('宿主没有 slots 服务时安静退场', () => {
   const { exports } = loadExports();
-  assert.doesNotThrow(() => exports.apply({ ...fakeCtx().ctx, slots: undefined }));
+  const { ctx } = fakeCtx();
+  assert.doesNotThrow(() => exports.apply({ ...ctx, slots: undefined }));
 });
 
 test('注册抛错不冒泡（否则宿主整页停在启动失败卡片）', () => {
   const { exports } = loadExports();
-  const { ctx } = fakeCtx({ registerThrows: 'boom' });
+  const { ctx } = fakeCtx({ registerBoom: 'main' });
   assert.doesNotThrow(() => exports.apply(ctx));
 });
 
-test('槽位未声明时按退避重试，而不是直接放弃', async () => {
+test('槽位声明晚于本插件时按退避重试，而不是直接放弃', async () => {
   const { exports } = loadExports();
-  const { ctx, calls } = fakeCtx({
-    registerThrows: 'slot "sidebar.footer.action" is not declared (a parent entry\'s children table must declare it)',
-  });
+  const { ctx, calls } = fakeCtx({ registerThrows: 'sidebar.panellist' });
   exports.apply(ctx);
-  const first = calls.register.filter((call) => call.name === 'sidebar.footer.action').length;
+
+  const first = calls.register.filter((call) => call.name === 'sidebar.panellist').length;
   assert.equal(first, 1, '第一次尝试应当已经发生');
 
-  await new Promise((resolve) => setTimeout(resolve, 150));
-  const later = calls.register.filter((call) => call.name === 'sidebar.footer.action').length;
-  assert.ok(later > first, `退避应当触发重试（首次 ${first} 次，150ms 后 ${later} 次）`);
-});
-
-test('点入口挂出整页浮层（不是分屏），再点一次收起且不销毁 iframe', () => {
-  const { exports, dom } = loadExports();
-  const { ctx, calls } = fakeCtx();
-  exports.apply(ctx);
-
-  const footer = calls.register.find((call) => call.name === 'sidebar.footer.action');
-  const rendered = footer.component({ wide: true });
-  const button = rendered.props;
-  assert.equal(rendered.type, 'button');
-
-  button.onClick();
-  const root = dom.created.find((node) => node.className === 'dsh-chat-overlay');
-  const frame = dom.created.find((node) => node.className === 'dsh-chat-page-frame');
-  assert.ok(root, '必须创建一个浮层容器');
-  assert.ok(frame, '浮层里必须有 iframe');
-  assert.equal(root.style.position, 'fixed');
-  assert.equal(root.style.inset, '0', '浮层要铺满整个窗口，而不是占一半');
-  assert.equal(frame.src, 'http://127.0.0.1:3099/chat');
-  assert.equal(root.style.display, 'flex');
-  assert.equal(dom.document.body.style.overflow, 'hidden', '打开时锁住背后页面滚动');
-
-  button.onClick();
-  assert.equal(root.style.display, 'none', '再点一次收起');
-  assert.equal(dom.document.body.style.overflow, '', '收起后恢复滚动');
-  assert.equal(dom.created.filter((node) => node.className === 'dsh-chat-overlay').length, 1, '浮层只创建一次，复用同一个 iframe');
-});
-
-test('Esc 关闭浮层', () => {
-  const { exports, dom } = loadExports();
-  const { ctx, calls } = fakeCtx();
-  exports.apply(ctx);
-  const footer = calls.register.find((call) => call.name === 'sidebar.footer.action');
-  const button = footer.component({ wide: false }).props;
-  button.onClick();
-
-  const root = dom.created.find((node) => node.className === 'dsh-chat-overlay');
-  assert.equal(root.style.display, 'flex');
-  const [keydown] = dom.listeners.keydown || [];
-  assert.ok(keydown, '打开时应注册 Esc 监听');
-  keydown({ key: 'Escape', stopPropagation() {} });
-  assert.equal(root.style.display, 'none');
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  const later = calls.register.filter((call) => call.name === 'sidebar.panellist').length;
+  assert.ok(later > first, `退避应当触发重试（首次 ${first} 次，200ms 后 ${later} 次）`);
 });
