@@ -11,7 +11,18 @@ import { join } from 'node:path'
 
 const storeHome = mkdtempSync(join(tmpdir(), 'dsh-chat-smoke-'))
 process.env.DSH_HOME = storeHome
-import assert from 'node:assert/strict'
+import strictAssert from 'node:assert/strict'
+
+// Count what actually ran, so the closing line never drifts from the suite.
+let checks = 0
+const assert = {}
+for (const key of Object.keys(strictAssert)) {
+  const value = strictAssert[key]
+  assert[key] = typeof value === 'function' ? (...args) => {
+    checks += 1
+    return value(...args)
+  } : value
+}
 import { apply } from '../lib/index.js'
 
 const sse = (frames) =>
@@ -343,6 +354,81 @@ const cleared = await json(await fetch(`${origin}/chat/api/sessions`, { method: 
 assert.equal(cleared.removed, 1, 'clear-all removes every conversation')
 assert.equal((await json(await fetch(`${origin}/chat/api/sessions`, { headers: auth }))).sessions.length, 0)
 
+// 8.5 share links: a frozen, token-free snapshot behind a random id
+const shareSession = await json(
+  await fetch(`${origin}/chat/api/sessions`, {
+    method: 'POST',
+    headers: auth,
+    body: JSON.stringify({ id: 'share-src', title: '要分享的对话' }),
+  })
+)
+assert.equal(shareSession.session.id, 'share-src')
+for (const [index, message] of [
+  { id: 'share-u1', role: 'user', status: 'done', text: '第一问：先进封装', at: 1 },
+  {
+    id: 'share-a1',
+    role: 'assistant',
+    status: 'done',
+    stopReason: 'end_turn',
+    at: 2,
+    blocks: [{ type: 'text', text: '第一答：先进封装在系统级集成。' }],
+  },
+].entries()) {
+  const response = await fetch(`${origin}/chat/api/sessions/share-src/messages`, {
+    method: 'POST',
+    headers: auth,
+    body: JSON.stringify({ seq: index + 1, message }),
+  })
+  assert.equal(response.status, 200)
+}
+
+const beforeShare = await json(await fetch(`${origin}/chat/api/sessions/share-src/share`, { headers: auth }))
+assert.equal(beforeShare.share, null, 'nothing is shared until asked')
+
+const shared = await json(
+  await fetch(`${origin}/chat/api/sessions/share-src/share`, { method: 'POST', headers: auth })
+)
+assert.match(shared.share.id, /^[A-Za-z0-9_-]{12,}$/, 'share ids are random, not guessable')
+assert.equal(shared.share.url, `${origin}/chat/share/${shared.share.id}`)
+const shareId = shared.share.id
+
+// the public page and its snapshot need no token at all
+const publicPage = await (await fetch(`${origin}/chat/share/${shareId}`)).text()
+assert.match(publicPage, /"readOnly":true/, 'the page boots in read-only mode')
+assert.match(publicPage, /name="dsh-chat-token" content=""/, 'the public page carries no page token')
+assert.doesNotMatch(publicPage, /__DSH_CHAT_STATE__/, 'state placeholder replaced')
+assert.equal((await fetch(`${origin}/chat/share/does-not-exist`)).status, 404)
+
+const snapshot = await json(await fetch(`${origin}/chat/api/share/${shareId}`))
+assert.equal(snapshot.title, '要分享的对话')
+assert.deepEqual(snapshot.messages.map((message) => message.id), ['share-u1', 'share-a1'], 'both turns travel with the link')
+assert.equal(snapshot.readOnly, undefined, 'the flag lives in the page boot, not the payload')
+
+// later edits do not leak into the frozen snapshot, and re-sharing refreshes in place
+await fetch(`${origin}/chat/api/sessions/share-src/messages`, {
+  method: 'POST',
+  headers: auth,
+  body: JSON.stringify({ seq: 3, message: { id: 'share-u2', role: 'user', status: 'done', text: '第二问', at: 3 } }),
+})
+const stillFrozen = await json(await fetch(`${origin}/chat/api/share/${shareId}`))
+assert.equal(stillFrozen.messages.length, 2, 'the link keeps the snapshot it was created with')
+const refreshed = await json(
+  await fetch(`${origin}/chat/api/sessions/share-src/share`, { method: 'POST', headers: auth })
+)
+assert.equal(refreshed.share.id, shareId, 're-sharing keeps the same address')
+assert.equal((await json(await fetch(`${origin}/chat/api/share/${shareId}`))).messages.length, 3, 'and updates its content')
+
+const revoked = await json(
+  await fetch(`${origin}/chat/api/sessions/share-src/share`, { method: 'DELETE', headers: auth })
+)
+assert.equal(revoked.revoked, 1)
+assert.equal((await fetch(`${origin}/chat/share/${shareId}`)).status, 404, 'a stopped link 404s')
+assert.equal((await fetch(`${origin}/chat/api/share/${shareId}`)).status, 404)
+assert.equal((await json(await fetch(`${origin}/chat/api/sessions/share-src/share`, { headers: auth }))).share, null)
+
+// share routes stay behind the page token except the public pair
+assert.equal((await fetch(`${origin}/chat/api/sessions/share-src/share`, { method: 'POST' })).status, 401)
+
 // 9. account auth: the grant header replaces the API key when the account is signed in
 const accountRoutes = []
 let accountToken = 'dsh-account-token'
@@ -400,4 +486,4 @@ assert.equal(received.headers['x-dsh-auth-token'], undefined)
 accountServer.close()
 for (const closeable of [server, upstream, failingServer, failing]) closeable.close()
 rmSync(storeHome, { recursive: true, force: true })
-console.log('dsh-chat smoke: 24 checks passed')
+console.log(`dsh-chat smoke: ${checks} checks passed`)

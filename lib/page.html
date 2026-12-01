@@ -94,8 +94,20 @@
         <div class="topbar-right">
           <span id="badge-key" class="chip warn" hidden>未配置 API Key</span>
           <span id="badge-model" class="chip"></span>
+          <div id="share-chip" class="share-chip" hidden>
+            <span id="share-chip-text">已分享</span>
+            <button id="share-copy" class="ghost" title="复制只读链接">复制</button>
+            <button id="share-stop" class="ghost" title="停止分享（旧链接立即失效）">停止</button>
+          </div>
+          <button id="share" class="ghost" title="分享对话（只读快照链接）" aria-label="分享对话">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M9 13l6-4M9 11l6 4M6 15a3 3 0 110-6 3 3 0 010 6zM18 9a3 3 0 110-6 3 3 0 010 6zM18 21a3 3 0 110-6 3 3 0 010 6z" />
+            </svg>
+          </button>
         </div>
       </header>
+
+      <div id="share-banner" class="share-banner" hidden></div>
 
       <section id="messages" class="messages"></section>
 

@@ -285,6 +285,32 @@ POST   /chat/api/import                    导入浏览器数据
 - 备份不要直接 `cp chat.db`（WAL 未 checkpoint），用 `sqlite3 chat.db "VACUUM INTO 'backup.db'"`，或使用导出 JSON。
 - 数据从「只在本浏览器」变成「本机 `$DSH_HOME` 明文库」，同机其他程序可读。
 
+## 分享链接（0.6.6）
+
+一次对话可以生成一条**只读快照链接**，发出去就能看，对方不用登录、不用装 DSH。
+
+- 顶部工具栏的 `分享` 按钮：第一次点生成链接并复制到剪贴板，再点只是重新复制
+- 生成后工具栏出现小胶囊：`已分享 · 复制 · 停止`；点 `停止` 立刻让旧链接失效（`404`）
+- 链接是**快照**：之后继续这段对话不会改动已发出的链接；再点一次 `分享` 会用**同一个地址**刷新内容，方便「更新已分享的版本」
+- 打开链接是纯只读页：没有侧栏、没有输入框、没有「重新生成」，只保留复制、引用与来源面板
+- 分享 ID 是 12 字节随机 base64url（`randomBytes(12)`），猜不出来；`停止` 后 `sessions/:id/share` 返回 `null`、`/chat/share/<id>` 返回 404
+
+```
+POST   /chat/api/sessions/:id/share    生成 / 刷新快照 → {share:{id,createdAt,url}}
+GET    /chat/api/sessions/:id/share    当前这条对话的分享状态 → {share:{id,createdAt,url} | null}
+DELETE /chat/api/sessions/:id/share    停止分享 → {revoked:1}
+GET    /chat/share/:id                 只读分享页（无页面 token）
+GET    /chat/api/share/:id             公开快照 JSON（无页面 token）
+```
+
+### 注意
+
+- 页面的 token 校验对分享页**故意关闭**：链接本身就是凭证。分享页带 `Referrer-Policy: no-referrer`，并声明 `X-Frame-Options: SAMEORIGIN`；但**任何拿到链接的人都能读到快照内容**，分享前请自行判断内容是否适合外发。
+- 快照只存渲染需要的东西（消息块、标题、时间、附件名/类型/大小）；附件本体、API Key、模型参数都不进快照。
+- 分享页只读：不能继续提问，也没有「重新生成」；想更新内容就在原对话里再点一次 `分享`（同一个地址）。
+- 停止分享不删除库里的记录（保留 `revoked_at` 便于追溯），只是不再解析。
+- 分享页复用同一个前端包，靠 `readOnly` 标记关掉写操作；它不读 `localStorage`，也不调用任何需要 token 的接口。
+
 ## 页面开关的语义
 
 输入框左下角两个 pill（对照 DeepSeek 网页端）：

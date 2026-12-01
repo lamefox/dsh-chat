@@ -235,3 +235,46 @@ test('a v1 database upgrades in place without losing conversations', async () =>
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test(
+  'share: snapshot survives edits, re-share reuses the id, revoke kills it',
+  withStore(async (store) => {
+    store.createSession({ id: 's1', title: '要分享的对话' })
+    const snapshot = { title: '要分享的对话', createdAt: 1, messages: [user('m1', '问题'), answer('m2', '回答')] }
+    const created = store.shareSession('s1', snapshot)
+    assert.equal(created.refreshed, false)
+    assert.match(created.id, /^[A-Za-z0-9_-]{12,}$/)
+    assert.deepEqual(store.activeShare('s1').id, created.id)
+
+    const first = store.getShare(created.id)
+    assert.equal(first.payload.messages.length, 2)
+    assert.equal(first.title, '要分享的对话')
+
+    // The conversation keeps changing; the public link keeps its frozen snapshot.
+    store.upsertMessage('s1', answer('m3', '后来的回答'))
+    assert.equal(store.getShare(created.id).payload.messages.length, 2)
+
+    const again = store.shareSession('s1', {
+      title: '要分享的对话',
+      createdAt: 1,
+      messages: [user('m1', '问题'), answer('m2', '回答'), answer('m3', '后来的回答')],
+    })
+    assert.equal(again.id, created.id, 're-sharing keeps the same address')
+    assert.equal(again.refreshed, true)
+    assert.equal(store.getShare(created.id).payload.messages.length, 3, 'and refreshes the content')
+
+    assert.equal(store.revokeShare('s1'), 1)
+    assert.equal(store.getShare(created.id), undefined, 'a stopped link stops resolving')
+    assert.equal(store.activeShare('s1'), undefined)
+    assert.equal(store.revokeShare('s1'), 0, 'revoking twice changes nothing')
+    assert.equal(store.shareSession('s1', snapshot).id === created.id, false, 'a new share gets a new address')
+  })
+)
+
+test('share: an unknown or empty id resolves to nothing', () =>
+  withStore(async (store) => {
+    assert.equal(store.getShare('nope'), undefined)
+    assert.equal(store.getShare(''), undefined)
+    assert.equal(store.activeShare('missing'), undefined)
+  })
+)
