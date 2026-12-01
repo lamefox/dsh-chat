@@ -1,6 +1,6 @@
 {
   "name": "@lamefox/dsh-chat",
-  "version": "0.6.3",
+  "version": "0.6.4",
   "description": "Standalone chat-demo style chat window for DSH: server-side web search, link reading, safety check and titles, SQLite transcripts with FTS5, and workspaces that group conversations.",
   "type": "module",
   "main": "lib/index.js",

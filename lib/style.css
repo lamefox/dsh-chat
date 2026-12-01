@@ -941,6 +941,24 @@ button.ghost:hover {
   font-weight: 600;
 }
 
+/* Which answer or which query the list below belongs to. */
+.panel-titles {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.panel-subtitle {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 320px;
+}
+
 .search-list {
   flex: 1;
   overflow-y: auto;
@@ -953,6 +971,15 @@ button.ghost:hover {
   border-top: 1px solid var(--border);
   text-decoration: none;
   color: inherit;
+}
+
+/* The page the reader clicked a citation for. */
+.source-item.is-focus {
+  border-radius: 10px;
+  background: var(--accent-soft);
+  box-shadow: inset 3px 0 0 var(--accent);
+  padding-left: 12px;
+  padding-right: 12px;
 }
 
 .source-item:first-child {

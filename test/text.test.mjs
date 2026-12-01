@@ -8,7 +8,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
-import { escapeHtml, mergeAnswerRuns, plainText, renderMarkdown } from '../lib/text.js'
+import { blockSources, collectSources, escapeHtml, mergeAnswerRuns, numberSources, plainText, renderMarkdown, searchQueryOf } from '../lib/text.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 
@@ -108,9 +108,70 @@ const bodyOf = (source, name) => {
 test('app.js keeps a byte-identical copy of every text helper', () => {
   const app = readFileSync(join(here, '../lib/app.js'), 'utf8')
   const text = readFileSync(join(here, '../lib/text.js'), 'utf8')
-  for (const name of ['escapeHtml', 'renderInline', 'renderMarkdown', 'mergeAnswerRuns', 'plainText']) {
+  for (const name of ['escapeHtml', 'renderInline', 'renderMarkdown', 'mergeAnswerRuns', 'plainText', 'blockSources', 'numberSources', 'collectSources', 'searchQueryOf']) {
     const browserCopy = bodyOf(app, name)
     assert.ok(browserCopy, `${name} missing from lib/app.js`)
     assert.equal(browserCopy, bodyOf(text, name), `${name} drifted between lib/app.js and lib/text.js`)
   }
+})
+
+// ── sources are scoped per answer, never per conversation ───────────────────
+
+const hit = (url, extra = {}) => ({ url, title: extra.title ?? url, snippet: extra.snippet ?? '', site_name: extra.site })
+
+test('blockSources reads search hits, a fetched page and cited pages', () => {
+  const search = blockSources({ type: 'searchResult', items: [hit('https://a.example/1', { title: 'A' })] })
+  assert.deepEqual(search.map((source) => [source.url, source.title, source.siteName]), [
+    ['https://a.example/1', 'A', 'a.example'],
+  ])
+  assert.equal(blockSources({ type: 'fetchResult', url: 'https://b.example/x', title: 'B' }).length, 1)
+  assert.deepEqual(blockSources({ type: 'fetchResult', url: 'https://b.example/x', error: 'url_not_accessible' }), [])
+  const cited = blockSources({ type: 'text', text: 'x', citations: [{ url: 'https://c.example/y', cited_text: 'quote' }] })
+  assert.deepEqual(cited.map((source) => [source.url, source.snippet, source.siteName]), [['https://c.example/y', 'quote', 'c.example']])
+  assert.deepEqual(blockSources({ type: 'thinking' }), [])
+})
+
+test('numberSources numbers from 1 and drops duplicates and empty URLs', () => {
+  const { list, index } = numberSources([hit('https://a/1'), hit('https://a/1'), hit(''), hit('https://b/2')])
+  assert.deepEqual(list.map((source) => [source.url, source.index]), [['https://a/1', 1], ['https://b/2', 2]])
+  assert.equal(index.get('https://b/2'), 2)
+})
+
+test('two answers in one conversation number their sources independently', () => {
+  const first = collectSources({
+    blocks: [
+      { type: 'searchResult', items: [hit('https://shared/1'), hit('https://only-first/2')] },
+      { type: 'text', text: 'a', citations: [{ url: 'https://shared/1' }] },
+    ],
+  })
+  const second = collectSources({
+    blocks: [
+      { type: 'searchResult', items: [hit('https://only-second/3')] },
+      { type: 'text', text: 'b', citations: [{ url: 'https://only-second/3' }, { url: 'https://shared/1' }] },
+    ],
+  })
+  assert.deepEqual(first.list.map((source) => [source.url, source.index]), [
+    ['https://shared/1', 1],
+    ['https://only-first/2', 2],
+  ])
+  // The second answer never inherits the first answer's pages or numbers.
+  assert.deepEqual(second.list.map((source) => [source.url, source.index]), [
+    ['https://only-second/3', 1],
+    ['https://shared/1', 2],
+  ])
+  assert.equal(first.index.get('https://shared/1'), 1)
+  assert.equal(second.index.get('https://shared/1'), 2)
+})
+
+test('searchQueryOf finds the query behind a result block', () => {
+  const blocks = [
+    { type: 'search', id: 'toolu_1', input: { query: 'site:example.com report' } },
+    { type: 'searchResult', toolUseId: 'toolu_1', items: [hit('https://example.com/a')] },
+    { type: 'search', id: 'toolu_2', input: { queries: ['second query'] } },
+    { type: 'searchResult', toolUseId: 'toolu_2', items: [hit('https://example.com/b')] },
+  ]
+  assert.equal(searchQueryOf(blocks, 1), 'site:example.com report')
+  assert.equal(searchQueryOf(blocks, 3), 'second query')
+  assert.equal(searchQueryOf(blocks, 0), 'site:example.com report')
+  assert.equal(searchQueryOf([], 5), '')
 })
