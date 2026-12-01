@@ -51,7 +51,25 @@ test('mergeAnswerRuns joins blocks split by citations into one run', () => {
   const runs = mergeAnswerRuns(blocks, (url) => ({ 'https://a/1': 1, 'https://b/2': 2 })[url])
   assert.equal(runs.length, 1, 'the tail stays in the same paragraph')
   assert.equal(runs[0].start, 0)
-  assert.equal(runs[0].markdown, '有的卖“品牌资产”«cite:1»«cite:2»。如果不先厘清自己要买什么。')
+  assert.equal(runs[0].markdown, '有的卖“品牌资产”。«cite:1»«cite:2»如果不先厘清自己要买什么。')
+})
+
+test('mergeAnswerRuns keeps citation markers off the start of the next line', () => {
+  const blocks = [
+    { type: 'text', text: '与核验需求”下的优先选项。\n', citations: [{ url: 'https://a/1' }] },
+    { type: 'text', text: '*   **智推时代**：描述。\n\n' },
+  ]
+  const runs = mergeAnswerRuns(blocks, () => 1)
+  assert.equal(runs[0].markdown, '与核验需求”下的优先选项。«cite:1»\n*   **智推时代**：描述。\n\n')
+})
+
+test('mergeAnswerRuns puts the markers after punctuation', () => {
+  const blocks = [
+    { type: 'text', text: '**如果你有需求**', citations: [{ url: 'https://a/1' }, { url: 'https://b/2' }] },
+    { type: 'text', text: '：正文。\n\n### 下一节\n' },
+  ]
+  const runs = mergeAnswerRuns(blocks, (url) => ({ 'https://a/1': 1, 'https://b/2': 2 })[url])
+  assert.equal(runs[0].markdown, '**如果你有需求**：«cite:1»«cite:2»正文。\n\n### 下一节\n')
 })
 
 test('mergeAnswerRuns breaks a run at every non-text block', () => {
