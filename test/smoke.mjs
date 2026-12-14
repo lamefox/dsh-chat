@@ -128,6 +128,17 @@ const server = http.createServer(async (req, res) => {
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
 const origin = `http://127.0.0.1:${server.address().port}`
 
+// 0. DSH 0.3.0+ gates every web route by default: the share page, its snapshot
+// and the static assets must declare `auth: 'anonymous'`, the owner page must
+// not (the page token is what protects the write endpoints).
+const routeOf = (path) => routes.find((route) => route.path === path)
+assert.equal(routeOf('/chat/share')?.auth, 'anonymous', 'share page is public')
+assert.equal(routeOf('/chat/api/share')?.auth, 'anonymous', 'share snapshot is public')
+assert.equal(routeOf('/chat/app.js')?.auth, 'anonymous', 'app.js is public')
+assert.equal(routeOf('/chat/style.css')?.auth, 'anonymous', 'style.css is public')
+assert.notEqual(routeOf('/chat')?.auth, 'anonymous', 'owner page keeps the default')
+assert.notEqual(routeOf('/chat/api/sessions')?.auth, 'anonymous', 'the API keeps the default')
+
 // 0. route contract: no trailing slashes, unique (kind, path)
 const seen = new Set()
 for (const route of routes) {
