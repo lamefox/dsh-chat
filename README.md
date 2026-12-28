@@ -201,7 +201,7 @@ Key 的解析顺序：`apiKey` 配置 → 环境变量 `apiKeyEnv` → `ctx.cred
 对话逻辑、SSE、SQLite 全在 iframe 里那份页面中，**与独立 `/chat` 页面是同一份代码**，
 所以两边数据天然一致（都走服务端 `chat.db`）。
 
-**兼容性（0.6.7）**：声明为 `engines.dsh >= 0.2.0-rc.1 < 0.4.0-0`，0.2.x 与 0.3.x 预发布版都能装。
+**兼容性（0.6.8）**：声明为 `engines.dsh >= 0.2.0-rc.1 < 0.5.0-0`，0.2.x–0.4.x（含预发布版）都能装。
 DSH 0.3.0 起 web 的每条路由默认要求登录，所以分享页 `/chat/share/:id`、快照
 `/chat/api/share/:id` 以及 `app.js`/`style.css` 都显式注册成 `auth: 'anonymous'`——
 不带这条，陌生人打开分享链接会拿到 401；主页面 `/chat` 保持默认（页内 token 仍保护所有接口）。
