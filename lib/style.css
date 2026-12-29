@@ -256,6 +256,23 @@ button.ghost:hover {
   color: var(--accent);
 }
 
+.session-item .open {
+  visibility: hidden;
+  padding: 0 3px;
+  color: var(--fg-muted);
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+}
+
+.session-item:hover .open {
+  visibility: visible;
+}
+
+.session-item .open:hover {
+  color: var(--accent);
+}
+
 .side-empty {
   padding: 18px 10px;
   color: var(--fg-muted);
