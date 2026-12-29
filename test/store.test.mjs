@@ -278,3 +278,86 @@ test('share: an unknown or empty id resolves to nothing', () =>
     assert.equal(store.activeShare('missing'), undefined)
   })
 )
+
+test(
+  'search survives FTS5 syntax characters and bare operators',
+  withStore(async (store) => {
+    store.createSession({ id: 's1', title: 'T' })
+    store.upsertMessage('s1', user('m1', '南京的GEO服务商盘点'))
+    store.upsertMessage('s1', answer('m2', '推荐关注服务商对比'))
+    // Every one of these used to throw `fts5: syntax error` and surface as a 500.
+    for (const query of ['服务商"', '("OR NOT', 'a:b', '服务商 AND(', 'abc-def', '"', ')(', '*', 'NOT']) {
+      assert.doesNotThrow(() => store.search(query), `query ${JSON.stringify(query)} must not throw`)
+    }
+    assert.equal(store.search('服务商').length, 2, 'plain search still matches everything relevant')
+    assert.equal(store.search('南京的 GEO').length, 1, 'multi-word queries AND their quoted phrases')
+  })
+)
+
+test(
+  'short queries fall back to LIKE with % and _ kept literal',
+  withStore(async (store) => {
+    store.createSession({ id: 's1', title: 'T' })
+    store.upsertMessage('s1', user('m1', '完成度 100% 的总结'))
+    store.upsertMessage('s1', answer('m2', 'plain answer'))
+    assert.equal(store.search('%').length, 1, 'a bare % is a literal, not a wildcard')
+    // the answer payload carries underscores (stopReason "end_turn"); a
+    // wildcard `_` would match every row, the literal matches only that one
+    const underscoreHits = store.search('_')
+    assert.equal(underscoreHits.length, 1, 'a bare _ is a literal, not a wildcard')
+    assert.equal(underscoreHits[0].messageId, 'm2')
+    assert.equal(store.search('100').length, 1)
+  })
+)
+
+test(
+  'a message id colliding across sessions moves to the target session',
+  withStore(async (store) => {
+    store.createSession({ id: 'a', title: 'A' })
+    store.createSession({ id: 'b', title: 'B' })
+    store.upsertMessage('a', user('m1', '先落在 A'))
+    store.upsertMessage('b', user('b1', 'B 已有一条'))
+    const seq = store.upsertMessage('b', user('m1', '改挂到 B'))
+    assert.equal(seq, 2, 'the move takes the next stream position in B')
+    assert.deepEqual(store.getSession('a').messages, [], 'the old session no longer holds it')
+    const messages = store.getSession('b').messages
+    assert.deepEqual(messages.map((m) => m.id), ['b1', 'm1'])
+    assert.equal(messages[1].text, '改挂到 B')
+    assert.equal(store.search('改挂到').length, 1, 'the search index follows the move')
+    // and a same-session rewrite still keeps its stream position
+    const again = store.upsertMessage('b', user('m1', '改挂到 B（更新）'))
+    assert.equal(again, 2)
+    assert.deepEqual(store.getSession('b').messages.map((m) => m.text), ['B 已有一条', '改挂到 B（更新）'])
+  })
+)
+
+test(
+  'createSession treats an unknown workspace as ungrouped instead of failing',
+  withStore(async (store) => {
+    assert.equal(store.hasWorkspace('w1'), false)
+    assert.equal(store.hasWorkspace(''), false)
+    store.createWorkspace({ id: 'w1', name: '工作区' })
+    assert.equal(store.hasWorkspace('w1'), true)
+    const session = store.createSession({ id: 's1', title: 'T', workspaceId: 'missing' })
+    assert.equal(session.workspaceId, null, 'no foreign-key violation, the session is ungrouped')
+    const grouped = store.createSession({ id: 's2', title: 'T2', workspaceId: 'w1' })
+    assert.equal(grouped.workspaceId, 'w1', 'a known workspace still groups')
+  })
+)
+
+test('a database from a newer schema version refuses to open', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-chat-future-'))
+  const file = join(dir, 'chat.db')
+  try {
+    const future = new DatabaseSync(file)
+    future.exec("CREATE TABLE sessions (id TEXT PRIMARY KEY); PRAGMA user_version = 99")
+    future.close()
+    assert.throws(
+      () => openStore({ file }),
+      /newer than this plugin supports/,
+      'a future store must fail loudly, not "migrate" backwards'
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

@@ -163,6 +163,25 @@ for (const [file, type] of [['app.js', 'javascript'], ['style.css', 'text/css']]
   assert.match(response.headers.get('content-type') ?? '', new RegExp(type), `${file} content type`)
 }
 
+// 2.5 pages and assets ship CSP: the inline boot script is nonce-scoped, the
+// page may only be framed by its own origin, and referrers never leave.
+const guarded = await fetch(`${origin}/chat`)
+const pageCsp = guarded.headers.get('content-security-policy') ?? ''
+assert.match(pageCsp, /default-src 'self'/, 'page CSP locks the default source')
+assert.match(pageCsp, /script-src 'self' 'nonce-[^']+'/)
+assert.match(pageCsp, /frame-ancestors 'self'/, 'no cross-origin framing')
+assert.equal(guarded.headers.get('x-content-type-options'), 'nosniff')
+assert.match(guarded.headers.get('referrer-policy') ?? '', /no-referrer/)
+const pageHtml = await guarded.text()
+const nonce = /<script nonce="([^"]+)"/.exec(pageHtml)?.[1]
+assert.ok(nonce, 'the inline boot script carries the response nonce')
+assert.equal(pageCsp.includes(`'nonce-${nonce}'`), true, 'the CSP nonce matches the boot script')
+for (const file of ['app.js', 'style.css']) {
+  const asset = await fetch(`${origin}/chat/${file}`)
+  assert.match(asset.headers.get('content-security-policy') ?? '', /default-src 'self'/, `${file} ships CSP`)
+  assert.equal(asset.headers.get('x-content-type-options'), 'nosniff')
+}
+
 // 3. the proxy refuses a request without the page token
 const denied = await fetch(`${origin}/chat/api/messages`, {
   method: 'POST',
@@ -218,6 +237,75 @@ await none.text()
 assert.equal('tools' in received.body, false, 'empty pill state sends no tools at all')
 assert.deepEqual(received.body.safety_check, { level: 'high' }, 'safety check is not affected by the pills')
 
+// 4c. a client that disconnects mid-stream must release the upstream: the
+// proxy loop exits, `finally` runs and the upstream socket closes. Regression
+// for writeChunk parking forever when `close` fired before its listeners were
+// attached (the loop then leaked one pending promise + upstream body per
+// disconnect, even though the server kept answering).
+{
+  const upstreamClosed = { value: false }
+  const slow = http.createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    res.on('close', () => {
+      upstreamClosed.value = true
+    })
+    let i = 0
+    const timer = setInterval(() => {
+      if (res.destroyed) return clearInterval(timer)
+      res.write(
+        sse([{ event: 'content_block_delta', data: { type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: `t${i++}` } } }])
+      )
+    }, 20)
+  })
+  await new Promise((resolve) => slow.listen(0, '127.0.0.1', resolve))
+  const disconnectRoutes = []
+  const disconnectServer = http.createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://localhost')
+    const route =
+      disconnectRoutes.find((entry) => entry.kind === 'exact' && entry.path === url.pathname) ??
+      disconnectRoutes.find((entry) => entry.kind === 'prefix' && (url.pathname === entry.path || url.pathname.startsWith(`${entry.path}/`)))
+    await route.handler(req, res)
+  })
+  apply(
+    {
+      logger: ctx.logger,
+      effect: ctx.effect,
+      webServer: { register: (route) => (disconnectRoutes.push(route), () => {}) },
+    },
+    { apiKey: 'test-key', baseUrl: `http://127.0.0.1:${slow.address().port}/anthropic/v1`, openBrowser: 'never' }
+  )
+  await new Promise((resolve) => disconnectServer.listen(0, '127.0.0.1', resolve))
+  const disconnectOrigin = `http://127.0.0.1:${disconnectServer.address().port}`
+  const disconnectPageToken = /name="dsh-chat-token" content="([^"]+)"/.exec(
+    await (await fetch(`${disconnectOrigin}/chat`)).text()
+  )[1]
+
+  await new Promise((resolve) => {
+    const request = http.request(`${disconnectOrigin}/chat/api/messages`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-dsh-chat-token': disconnectPageToken },
+    }, (response) => {
+      let seen = 0
+      response.on('data', () => {
+        if (++seen === 2) {
+          request.destroy()
+          resolve()
+        }
+      })
+      response.on('error', () => resolve())
+    })
+    request.on('error', () => resolve())
+    request.end(JSON.stringify({ messages: [{ role: 'user', content: 'hi' }] }))
+  })
+  const deadline = Date.now() + 2000
+  while (!upstreamClosed.value && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 25))
+  assert.equal(upstreamClosed.value, true, 'a disconnected SSE client releases the upstream connection')
+  const afterDisconnect = await fetch(`${disconnectOrigin}/chat/style.css`)
+  assert.equal(afterDisconnect.status, 200, 'the server keeps answering after a mid-stream disconnect')
+  disconnectServer.close()
+  slow.close()
+}
+
 // 5. state reports the key without leaking it
 const state = await (await fetch(`${origin}/chat/api/state`, { headers: { 'x-dsh-chat-token': token } })).json()
 assert.equal(state.hasKey, true)
@@ -234,7 +322,14 @@ await new Promise((resolve) => failing.listen(0, '127.0.0.1', resolve))
 const failingRoutes = []
 apply(
   { ...ctx, webServer: { ...ctx.webServer, register: (route) => (failingRoutes.push(route), () => {}) } },
-  { apiKey: 'k', baseUrl: `http://127.0.0.1:${failing.address().port}/anthropic/v1`, openBrowser: 'never' }
+  {
+    apiKey: 'k',
+    baseUrl: `http://127.0.0.1:${failing.address().port}/anthropic/v1`,
+    openBrowser: 'never',
+    // regression: a `$&`-shaped value used to be re-interpreted as a replace
+    // pattern and could re-open template placeholders in the page HTML
+    model: 'deepseek-$&chat',
+  }
 )
 const failingServer = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost')
@@ -244,6 +339,8 @@ const failingServer = http.createServer(async (req, res) => {
 await new Promise((resolve) => failingServer.listen(0, '127.0.0.1', resolve))
 const failingPage = await (await fetch(`http://127.0.0.1:${failingServer.address().port}/chat`)).text()
 const failingToken = /name="dsh-chat-token" content="([^"]+)"/.exec(failingPage)[1]
+assert.doesNotMatch(failingPage, /__DSH_CHAT_(TOKEN|STATE|PATH|NONCE)__/, 'a $& config value cannot re-open placeholders')
+assert.match(failingPage, /"model":"deepseek-\$&chat"/, 'the value reaches the page literally')
 const limited = await fetch(`http://127.0.0.1:${failingServer.address().port}/chat/api/messages`, {
   method: 'POST',
   headers: { 'content-type': 'application/json', 'x-dsh-chat-token': failingToken },
@@ -404,10 +501,15 @@ assert.equal(shared.share.url, `${origin}/chat/share/${shared.share.id}`)
 const shareId = shared.share.id
 
 // the public page and its snapshot need no token at all
-const publicPage = await (await fetch(`${origin}/chat/share/${shareId}`)).text()
+const publicResponse = await fetch(`${origin}/chat/share/${shareId}`)
+const publicPage = await publicResponse.text()
+assert.equal(publicResponse.status, 200)
 assert.match(publicPage, /"readOnly":true/, 'the page boots in read-only mode')
 assert.match(publicPage, /name="dsh-chat-token" content=""/, 'the public page carries no page token')
 assert.doesNotMatch(publicPage, /__DSH_CHAT_STATE__/, 'state placeholder replaced')
+assert.match(publicResponse.headers.get('content-security-policy') ?? '', /script-src 'self' 'nonce-/, 'the public page ships CSP too')
+assert.match(publicResponse.headers.get('referrer-policy') ?? '', /no-referrer/)
+assert.equal(publicResponse.headers.get('x-content-type-options'), 'nosniff', 'the public page also refuses MIME sniffing')
 assert.equal((await fetch(`${origin}/chat/share/does-not-exist`)).status, 404)
 
 const snapshot = await json(await fetch(`${origin}/chat/api/share/${shareId}`))
@@ -439,6 +541,23 @@ assert.equal((await json(await fetch(`${origin}/chat/api/sessions/share-src/shar
 
 // share routes stay behind the page token except the public pair
 assert.equal((await fetch(`${origin}/chat/api/sessions/share-src/share`, { method: 'POST' })).status, 401)
+
+// 8.6 malformed %-encoding resolves to a clean 404, never a URIError 500
+assert.equal((await fetch(`${origin}/chat/share/%zz`)).status, 404, 'malformed share id')
+assert.equal((await fetch(`${origin}/chat/api/share/%zz`)).status, 404, 'malformed snapshot id')
+assert.equal((await fetch(`${origin}/chat/api/sessions/%zz`, { headers: auth })).status, 404, 'malformed session id')
+assert.equal((await fetch(`${origin}/chat/api/workspaces/%zz`, { headers: auth })).status, 404, 'malformed workspace id')
+
+// 8.7 creating a session against an unknown workspace is a clean 400
+// (client-supplied workspaceId used to hit a foreign-key violation -> 500)
+const orphan = await fetch(`${origin}/chat/api/sessions`, {
+  method: 'POST',
+  headers: auth,
+  body: JSON.stringify({ id: 'orphan', title: '孤儿会话', workspaceId: 'no-such-workspace' }),
+})
+assert.equal(orphan.status, 400, 'unknown workspace rejected with 400')
+assert.match(await orphan.text(), /workspace not found/)
+assert.equal((await json(await fetch(`${origin}/chat/api/sessions`, { headers: auth }))).sessions.length, 1, 'nothing was created')
 
 // 9. account auth: the grant header replaces the API key when the account is signed in
 const accountRoutes = []

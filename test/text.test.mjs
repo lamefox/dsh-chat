@@ -8,12 +8,30 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
-import { blockSources, collectSources, escapeHtml, mergeAnswerRuns, numberSources, plainText, renderMarkdown, searchQueryOf } from '../lib/text.js'
+import { blockSources, collectSources, escapeHtml, isHttpUrl, mergeAnswerRuns, numberSources, plainText, renderMarkdown, searchQueryOf } from '../lib/text.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 
 test('escapeHtml covers the five dangerous characters', () => {
   assert.equal(escapeHtml(`<a href="x">'&'</a>`), '&lt;a href=&quot;x&quot;&gt;&#39;&amp;&#39;&lt;/a&gt;')
+})
+
+test('isHttpUrl admits only http(s) strings', () => {
+  assert.equal(isHttpUrl('https://example.com/a?b=1#frag'), true)
+  assert.equal(isHttpUrl('http://127.0.0.1:8080/x'), true)
+  // model-controlled URLs must never become live links or image sources
+  assert.equal(isHttpUrl('javascript:alert(1)'), false)
+  assert.equal(isHttpUrl('JAVASCRIPT:alert(1)'), false)
+  assert.equal(isHttpUrl(' javascript:alert(1)'), false)
+  assert.equal(isHttpUrl('data:text/html;base64,PHNjcmlwdD4='), false)
+  assert.equal(isHttpUrl('vbscript:x'), false)
+  assert.equal(isHttpUrl('file:///etc/passwd'), false)
+  assert.equal(isHttpUrl('/relative/path'), false)
+  assert.equal(isHttpUrl('not a url'), false)
+  assert.equal(isHttpUrl(''), false)
+  assert.equal(isHttpUrl(null), false)
+  assert.equal(isHttpUrl(undefined), false)
+  assert.equal(isHttpUrl({ url: 'https://example.com' }), false)
 })
 
 test('renderMarkdown escapes raw HTML but keeps generated tags', () => {
@@ -126,7 +144,7 @@ const bodyOf = (source, name) => {
 test('app.js keeps a byte-identical copy of every text helper', () => {
   const app = readFileSync(join(here, '../lib/app.js'), 'utf8')
   const text = readFileSync(join(here, '../lib/text.js'), 'utf8')
-  for (const name of ['escapeHtml', 'renderInline', 'renderMarkdown', 'mergeAnswerRuns', 'plainText', 'blockSources', 'numberSources', 'collectSources', 'searchQueryOf']) {
+  for (const name of ['escapeHtml', 'renderInline', 'renderMarkdown', 'mergeAnswerRuns', 'plainText', 'blockSources', 'numberSources', 'collectSources', 'searchQueryOf', 'isHttpUrl']) {
     const browserCopy = bodyOf(app, name)
     assert.ok(browserCopy, `${name} missing from lib/app.js`)
     assert.equal(browserCopy, bodyOf(text, name), `${name} drifted between lib/app.js and lib/text.js`)
