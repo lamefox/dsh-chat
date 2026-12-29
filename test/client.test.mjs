@@ -7,6 +7,80 @@ import { fileURLToPath } from 'node:url';
 const SOURCE_PATH = fileURLToPath(new URL('../lib/client.js', import.meta.url));
 const SOURCE = readFileSync(SOURCE_PATH, 'utf8');
 
+/** 最小 DOM 元素：够挂监听、追加子节点、查属性与坐标。 */
+function makeElement(tag) {
+  const listeners = new Map();
+  return {
+    tagName: String(tag || 'div').toUpperCase(),
+    style: {},
+    attributes: {},
+    children: [],
+    parentNode: null,
+    textContent: '',
+    className: '',
+    setAttribute(name, value) {
+      this.attributes[name] = String(value);
+    },
+    getAttribute(name) {
+      return Object.prototype.hasOwnProperty.call(this.attributes, name) ? this.attributes[name] : null;
+    },
+    appendChild(child) {
+      child.parentNode = this;
+      this.children.push(child);
+      return child;
+    },
+    removeChild(child) {
+      const index = this.children.indexOf(child);
+      if (index >= 0) this.children.splice(index, 1);
+      child.parentNode = null;
+      return child;
+    },
+    contains(node) {
+      if (node === this) return true;
+      return this.children.some((child) => child === node || (child.contains && child.contains(node)));
+    },
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+    removeEventListener(type, fn) {
+      const list = listeners.get(type) || [];
+      const index = list.indexOf(fn);
+      if (index >= 0) list.splice(index, 1);
+    },
+    dispatch(type, event) {
+      for (const fn of [...(listeners.get(type) || [])]) fn(event);
+    },
+    getBoundingClientRect() {
+      return { left: 100, top: 40, right: 260, bottom: 64, width: 160, height: 24 };
+    },
+    click() {
+      this.dispatch('click', { target: this, preventDefault() {}, stopPropagation() {} });
+    },
+  };
+}
+
+function makeFakeDocument() {
+  const listeners = new Map();
+  return {
+    body: makeElement('body'),
+    documentElement: { classList: { add() {}, remove() {} } },
+    createElement: (tag) => makeElement(tag),
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+    removeEventListener(type, fn) {
+      const list = listeners.get(type) || [];
+      const index = list.indexOf(fn);
+      if (index >= 0) list.splice(index, 1);
+    },
+    dispatch(type, event) {
+      for (const fn of [...(listeners.get(type) || [])]) fn(event);
+    },
+  };
+}
+
 /** 在沙箱里执行客户端 bundle，拿到 exports（不启动 React，只验注册与渲染形状）。 */
 function loadExports() {
   const React = { createElement: (type, props, ...children) => ({ type, props, children }) };
@@ -14,10 +88,23 @@ function loadExports() {
     if (name === 'react') return React;
     throw new Error(`unexpected require: ${name}`);
   };
+  const document = makeFakeDocument();
+  const opened = [];
+  const window = {
+    __ModuleLoader__: { load: (entry) => (captured = entry) },
+    open(url, target, features) {
+      opened.push({ url, target, features });
+      return null;
+    },
+    addEventListener() {},
+    removeEventListener() {},
+    innerWidth: 1280,
+    innerHeight: 800,
+  };
   let captured = null;
   const sandbox = {
-    window: { __ModuleLoader__: { load: (entry) => (captured = entry) } },
-    document: { body: {}, documentElement: { classList: { add() {}, remove() {} } } },
+    window,
+    document,
     location: { origin: 'http://127.0.0.1:3099' },
     getComputedStyle: () => ({ backgroundColor: '', color: '' }),
     console: { log() {}, warn() {}, error() {} },
@@ -26,13 +113,17 @@ function loadExports() {
   };
   runInContext(SOURCE, createContext(sandbox));
   assert.ok(captured, '客户端 bundle 必须调用 __ModuleLoader__.load');
-  return { entry: captured, exports: captured.factory(require) };
+  return { entry: captured, exports: captured.factory(require), env: { document, window, opened } };
 }
 
 /** 记录每次调用、可配置抛错的假 ctx。 */
 function fakeCtx(options = {}) {
   const calls = { register: [], effect: 0, inject: [] };
+  const services = options.services || {};
   const ctx = {
+    get(name) {
+      return services[name];
+    },
     effect(fn) {
       calls.effect += 1;
       const disposer = fn();
@@ -59,6 +150,45 @@ function fakeCtx(options = {}) {
     },
   };
   return { ctx, calls };
+}
+
+/** 模拟宿主侧栏那一行：按钮里含我们的图标标记。 */
+function makeRow() {
+  const icon = { marker: true };
+  const row = {
+    clicks: 0,
+    querySelector(selector) {
+      return selector === '[data-dsh-chat-icon]' ? icon : null;
+    },
+    getBoundingClientRect() {
+      return { left: 100, top: 40, right: 260, bottom: 64, width: 160, height: 24 };
+    },
+    click() {
+      this.clicks += 1;
+    },
+  };
+  return row;
+}
+
+function eventOnRow(row, extra = {}) {
+  const target = {
+    closest(selector) {
+      return selector === 'button' ? row : null;
+    },
+  };
+  return {
+    target,
+    button: 0,
+    defaultPrevented: false,
+    propagationStopped: false,
+    preventDefault() {
+      this.defaultPrevented = true;
+    },
+    stopPropagation() {
+      this.propagationStopped = true;
+    },
+    ...extra,
+  };
 }
 
 test('bundle 声明了宿主需要的入口形状', () => {
@@ -109,6 +239,7 @@ test('侧栏那一行只画图标，尺寸跟随宿主给的 size', () => {
   assert.equal(icon.props.width, 16);
   assert.equal(icon.props.height, 16);
   assert.equal(icon.props['aria-hidden'], 'true');
+  assert.equal(icon.props['data-dsh-chat-icon'], '1', '宿主那一行的按钮靠这个标记被识别');
   assert.equal(typeof row.config.label, 'function', '宿主用 label() 解析行标题');
 });
 
@@ -135,4 +266,107 @@ test('槽位声明晚于本插件时按退避重试，而不是直接放弃', as
   await new Promise((resolve) => setTimeout(resolve, 200));
   const later = calls.register.filter((call) => call.name === 'sidebar.panellist').length;
   assert.ok(later > first, `退避应当触发重试（首次 ${first} 次，200ms 后 ${later} 次）`);
+});
+
+test('普通点击「对话」行：弹出「当前面板 / 新标签页」选择菜单', () => {
+  const { exports, env } = loadExports();
+  const selected = [];
+  const { ctx } = fakeCtx({ services: { layout: { selectPanel: (id) => selected.push(id) } } });
+  exports.apply(ctx);
+
+  const row = makeRow();
+  const event = eventOnRow(row);
+  env.document.dispatch('click', event);
+
+  assert.equal(event.defaultPrevented, true, '要拦住宿主默认的 selectPanel 点击');
+  assert.equal(event.propagationStopped, true);
+  assert.equal(row.clicks, 0);
+  assert.equal(env.opened.length, 0, '普通点击先弹选择菜单，不直接开新标签页');
+
+  const chooser = env.document.body.children.find(
+    (el) => el.getAttribute('data-dsh-chat-chooser') === '1',
+  );
+  assert.ok(chooser, '应当挂出打开方式菜单');
+  assert.equal(chooser.children.length, 2, '两个选项：当前面板 / 新标签页');
+
+  // 选「在当前面板打开」
+  const inPanel = chooser.children[0];
+  const clickInPanel = {
+    target: inPanel,
+    preventDefault() {},
+    stopPropagation() {},
+  };
+  env.document.dispatch('click', clickInPanel);
+  inPanel.dispatch('click', clickInPanel);
+  assert.deepEqual(selected, ['dsh-chat'], '通过 layout.selectPanel 切到主内容区');
+  assert.equal(env.document.body.children.length, 0, '选完后菜单收起');
+});
+
+test('选择「在新标签页打开」：window.open 指向独立的 /chat 页面', () => {
+  const { exports, env } = loadExports();
+  const { ctx } = fakeCtx({ services: { layout: { selectPanel() {} } } });
+  exports.apply(ctx);
+
+  const row = makeRow();
+  env.document.dispatch('click', eventOnRow(row));
+  const chooser = env.document.body.children.find(
+    (el) => el.getAttribute('data-dsh-chat-chooser') === '1',
+  );
+  assert.ok(chooser);
+  const newTab = chooser.children[1];
+  const clickNewTab = { target: newTab, preventDefault() {}, stopPropagation() {} };
+  env.document.dispatch('click', clickNewTab);
+  newTab.dispatch('click', clickNewTab);
+
+  assert.equal(env.opened.length, 1);
+  assert.equal(env.opened[0].url, 'http://127.0.0.1:3099/chat', '独立页面不带 embed=1');
+  assert.equal(env.opened[0].target, '_blank');
+  assert.match(env.opened[0].features, /noopener/);
+  assert.equal(env.document.body.children.length, 0);
+});
+
+test('Ctrl/Cmd/Shift 点击或鼠标中键：直接在新标签页打开', () => {
+  const { exports, env } = loadExports();
+  const { ctx } = fakeCtx();
+  exports.apply(ctx);
+  const row = makeRow();
+
+  for (const modifier of ['ctrlKey', 'metaKey', 'shiftKey']) {
+    env.document.dispatch('click', eventOnRow(row, { [modifier]: true }));
+  }
+  const middle = eventOnRow(row, { button: 1 });
+  env.document.dispatch('auxclick', middle);
+
+  assert.equal(env.opened.length, 4, '三种修饰键 + 中键各开一次');
+  assert.ok(env.opened.every((entry) => entry.url === 'http://127.0.0.1:3099/chat'));
+  assert.equal(middle.defaultPrevented, true);
+  assert.equal(env.document.body.children.length, 0, '修饰键点击不弹菜单');
+});
+
+test('没有 layout 服务时回退为模拟点击宿主那一行', () => {
+  const { exports, env } = loadExports();
+  const { ctx } = fakeCtx();
+  exports.apply(ctx);
+
+  const row = makeRow();
+  env.document.dispatch('click', eventOnRow(row));
+  const chooser = env.document.body.children.find(
+    (el) => el.getAttribute('data-dsh-chat-chooser') === '1',
+  );
+  const inPanel = chooser.children[0];
+  const clickInPanel = { target: inPanel, preventDefault() {}, stopPropagation() {} };
+  env.document.dispatch('click', clickInPanel);
+  inPanel.dispatch('click', clickInPanel);
+
+  assert.equal(row.clicks, 1, '回退到 row.click() 让宿主自己的 onClick 去 selectPanel');
+});
+
+test('Escape 关闭打开方式菜单', () => {
+  const { exports, env } = loadExports();
+  const { ctx } = fakeCtx();
+  exports.apply(ctx);
+  env.document.dispatch('click', eventOnRow(makeRow()));
+  assert.equal(env.document.body.children.length, 1);
+  env.document.dispatch('keydown', { key: 'Escape' });
+  assert.equal(env.document.body.children.length, 0);
 });
